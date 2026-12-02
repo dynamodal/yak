@@ -15,7 +15,7 @@ export interface RelayRefusal {
   kind: 'rate' | 'day';
   /** `day` only: which daily limit (the share of requests, or the number of different accounts). */
   scope?: 'share' | 'topics';
-  /** How long to open no connections: the relay's retry time, kept within sane bounds. */
+  /** How long to open no connections: the relay's retry time, or (`day`) the wait until its reset, kept within sane bounds. */
   retryMs: number;
   /** `day` only: unix seconds when the relay starts a new day. */
   resetsAt?: number;
@@ -23,8 +23,12 @@ export interface RelayRefusal {
 
 const MIN_PAUSE_MS = 5000;
 const DEFAULT_RATE_PAUSE_MS = 60_000;
-/** A daily refusal is retried this often at most, so a long wait to the reset never means silence for hours. */
+/** A per-minute refusal, or a daily one without a usable reset time, is retried this often at most. */
 const MAX_PAUSE_MS = 30 * 60_000;
+/** A daily refusal waits at least this long: a clock a little ahead of the relay's must not retry every few seconds before the reset (S-186). */
+const MIN_DAY_PAUSE_MS = 60_000;
+/** A reset further away than this is not a day's reset (a wrong clock or reason): use MAX_PAUSE_MS. */
+const MAX_DAY_PAUSE_MS = 25 * 60 * 60_000;
 
 const field = (reason: string, name: string): string | undefined => new RegExp(`(?:^|\\s)${name}=(\\S+)`).exec(reason)?.[1];
 
@@ -38,8 +42,10 @@ export function parseRelayRefusal(code: number, reason: string, now: number = Da
   if (code === RELAY_CLOSE_DAY) {
     const reset = Number(field(reason, 'reset'));
     const scope = field(reason, 'scope') === 'topics' ? 'topics' : 'share';
-    const wait = Number.isFinite(reset) && reset > 0 ? reset * 1000 - now : MAX_PAUSE_MS;
-    return { kind: 'day', scope, retryMs: Math.min(Math.max(wait, MIN_PAUSE_MS), MAX_PAUSE_MS), ...(Number.isFinite(reset) && reset > 0 ? { resetsAt: reset } : {}) };
+    // Wait for the relay's new day (S-186): every attempt before it is refused again and spends requests.
+    const wait = Number.isFinite(reset) && reset > 0 ? reset * 1000 - now : NaN;
+    if (!(wait <= MAX_DAY_PAUSE_MS)) return { kind: 'day', scope, retryMs: MAX_PAUSE_MS };
+    return { kind: 'day', scope, retryMs: Math.max(wait, MIN_DAY_PAUSE_MS), resetsAt: reset };
   }
   return undefined;
 }

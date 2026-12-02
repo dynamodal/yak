@@ -41,6 +41,19 @@ describe('deviceStatus', () => {
     expect(s.hint).toContain('Another tab of this browser');
     expect(deviceStatus({ ...base, otherTab: true, peers: [] }).label).toBe('No other devices');
   });
+
+  it('says until when the relay paused sync for the day (#186)', () => {
+    const until = Date.now() + 3 * 3600_000;
+    const at = new Date(until).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' });
+    const waiting = deviceStatus({ ...base, peers: [{ state: 'waiting-for-peer' }], relayPausedUntil: until }, 'en');
+    expect(waiting.label).toBe(`Sync paused by the relay until ${at}`);
+    expect(waiting.hint).toBe(`This network used its daily relay share; this device tries again at ${at}.`);
+    const linked = deviceStatus({ ...base, peers: [{ state: 'connected' }, { state: 'waiting-for-peer' }], relayPausedUntil: until }, 'en');
+    expect(linked.label).toBe('Syncing · 1 of 2');
+    expect(linked.hint).toBe(`Changes reach the linked devices at once. New relay connections resume at ${at}.`);
+    expect(deviceStatus({ ...base, peers: [{ state: 'waiting-for-peer' }], relayPausedUntil: Date.now() - 1 }).label).toBe('Waiting');
+    expect(deviceStatus({ ...base, online: false, peers: [], relayPausedUntil: until }).label).toBe('Offline');
+  });
 });
 
 describe('peerStatus', () => {

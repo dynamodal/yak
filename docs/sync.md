@@ -47,6 +47,7 @@ How sync works today. Decisions and reasons: `decisions/sync.md`.
 - Not open to a browser (Tailscale's other tricks): UPnP / NAT-PMP / PCP port mapping, port spraying, raw UDP probes. The relay link plays DERP's part.
 - One debug-log line per attempt (`attempt …`); a device row on the relay says "Why not directly:" with a plain reason; Advanced › Connection report shows every device's attempts without names, ids, addresses or ports, copied only on request.
 - A relay socket whose other device is not there is closed after 10 min.
+- A forced reconnect keeps a relay socket that is open or connecting and replaces only one that dropped; a socket that died silently is found by its own ping (25 s) or connect timeout (15 s) (S-186).
 - Status: the device's row says "Syncing through the relay". The header chip is unchanged.
 - Cost: the Durable Object bills incoming WebSocket messages at 20 to 1 as requests, and ping/pong is answered without waking it. A 10 MB catch-up is about 320 frames, so about 16 billed requests; an idle room costs nothing.
 
@@ -59,7 +60,7 @@ How sync works today. Decisions and reasons: `decisions/sync.md`.
 - `Origin` must be the site, Obsidian or `ALLOWED_ORIGINS`; otherwise 403.
 - New connections a minute: 60 per address and topic (`CONNECT_LIMIT`), 120 per address in all, status checks included (`ADDRESS_LIMIT`); past it the upgrade is accepted and closed at once with code 4429 (below). Accounts behind one VPN or office address do not crowd each other out.
 - Per address and UTC day, kept by `RelayBudget` (as hashes and counts only): accepted sockets may spend 10% of the day's requests (`ADDRESS_DAY_SHARE`, 2 per socket, so 2 500 at the default) and open 150 different topics (`ADDRESS_DAY_TOPICS`); past either, the upgrade is closed with code 4430 (below). Messages on open sockets are not attributed to an address; the per-socket caps bound them.
-- A device told this by a close code (below) opens no sockets for the time given (a minute; a daily refusal is retried every 30 min at most, the page names the reset), then starts over; open links stay.
+- A device told this by a close code (below) opens no sockets for the time given, then starts over; open links stay. A minute for 4429; for 4430 until the `reset` time (at least 1 min; 30 min if the reset is missing or more than 25 h away), and the status line says "Sync paused by the relay until <time>" (S-186).
 - Per socket: signaling 20 messages and links 400 frames or 4 MiB per 10 s; a frame is at most 8 KiB (signaling) or 64 KiB (links). Above that the Worker closes the socket.
 - Per room: 100 MiB of link data per UTC day (`RELAY_DAY_BYTES`), a fairness limit, not a cost limit. Past it the room's two devices get `reason":"day"`.
 - Devices wait longer after repeated failed connects (every attempt is a request): up to 5 minutes after six in a row.
@@ -137,7 +138,8 @@ A browser hides the status and body of a failed WebSocket handshake, so the per-
 
 - Event-driven: after sleep, a network change or a reload, the device announces itself (`hello`); the initiator answers with an offer.
 - Automatic triggers (visible, focus, edits, a 3-minute safety timer while disconnected) only announce, backing off from 20 s to 15 min while nobody answers.
-- Forced triggers (`online`, resume, back-forward restore, Reconnect now) make fresh offers.
+- Forced triggers (`online`, `navigator.connection` `change`, resume, back-forward restore, Reconnect now) make fresh offers.
+- A `connection` `change` counts only when `type` or `effectiveType` changed (Chromium fires it whenever its estimates move); every event counts when neither exists. The first reconnects at once, the next waits 30 s, doubling to 5 min, back to 30 s after 10 quiet minutes; a change during the wait is held to its end. Ignored or held changes log one line per 10 min (S-186).
 - Edits to the shared debug logs are not edits for this (S-164).
 - The signaling stream restarts at most every 15 s on forced triggers and every 60 s on others; between restarts the transport retries with its own backoff (S-164).
 - No answer to an offer: retry after 15 s and 60 s, then wait for the peer's hello.

@@ -59,7 +59,7 @@ export function AddDeviceView({ params }: ViewProps) {
     }
   };
   const joinNow = (): void => void run(() => invites.joinWithCode(joinSecret, signaling));
-  const device = deviceStatus({ paired: status.paired, online, signalingProblem: status.signalingProblem, peers: status.peers, otherTab: status.otherTab === true });
+  const device = deviceStatus({ paired: status.paired, online, signalingProblem: status.signalingProblem, peers: status.peers, otherTab: status.otherTab === true, ...(status.relayPausedUntil !== undefined ? { relayPausedUntil: status.relayPausedUntil } : {}) });
 
   return (
     <Page width="settings" class="devices-page st">

@@ -187,6 +187,11 @@ class FakeRelayNet {
 class FakeRelayEnd implements RelayEndpoint {
   up = false;
   private closed = false;
+  /** The socket died (a network switch) and the link waits to retry. */
+  dead = false;
+  get live(): boolean {
+    return !this.closed && !this.dead;
+  }
   constructor(
     private readonly net: FakeRelayNet,
     private readonly pair: string,
@@ -803,6 +808,27 @@ describe('PeerMesh', () => {
       b.mesh.start();
       await waitFor(() => a.mesh.state === 'connected' && b.mesh.state === 'connected', 3000, 'connected after the pause');
       expect(a.mesh.signalingPausedUntil).toBeUndefined();
+    });
+
+    it('a forced reconnect keeps a relay socket that waits for an absent device, and replaces a dead one (#186)', async () => {
+      const { keys, hub, net } = await setup();
+      net.reachable = false;
+      const relayNet = new FakeRelayNet();
+      const a = makeDevice('aaa', keys, hub, net, { knownPeers: ['bbb', 'ccc'], relayNet });
+      running.push(a);
+      a.mesh.start();
+      await waitFor(() => relayNet.openCount() === 2, 3000, 'waiting on the relay for both');
+      const made = relayNet.made.length;
+      for (let i = 0; i < 10; i++) a.mesh.reconnect('network change', { force: true, streamLikelyDead: true });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(relayNet.made.length).toBe(made);
+      expect(relayNet.openCount()).toBe(2);
+      // One socket died with the network: only that one is replaced.
+      relayNet.made[0]!.dead = true;
+      a.mesh.reconnect('online', { force: true, streamLikelyDead: true });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(relayNet.made.length).toBe(made + 1);
+      expect(relayNet.openCount()).toBe(2);
     });
 
     it('keeps an open relay link when pausing', async () => {

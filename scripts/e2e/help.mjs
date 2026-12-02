@@ -111,7 +111,9 @@ check((await fresh.locator('.tab-badge, .new-chip').count()) === 0, 'a new devic
 await fresh.evaluate(() => localStorage.setItem('app-changes-seen', '2000-01-01'));
 await fresh.reload();
 await fresh.waitForFunction(() => window.__app);
-check((await fresh.locator('.new-chip').count()) === 1 && (await fresh.locator('.tab-badge').count()) === 0, 'something new since this device last looked: a "New" chip in the header, nothing on the Settings tab');
+// The chip renders after a lazy import of the topics: wait for it before counting.
+const chipShown = await poll(() => fresh.locator('.new-chip').count().then((n) => n === 1), 5000);
+check(chipShown && (await fresh.locator('.tab-badge').count()) === 0, 'something new since this device last looked: a "New" chip in the header, nothing on the Settings tab');
 await fresh.locator('.new-chip').click();
 check(await poll(() => fresh.locator('.new-chip').count().then((n) => n === 0)) >= 0 && (await fresh.locator('.new-chip').count()) === 0, 'opening What\'s new from the chip clears it');
 check((await fresh.evaluate(() => localStorage.getItem('app-changes-seen'))) > '2020', 'and remembers it');

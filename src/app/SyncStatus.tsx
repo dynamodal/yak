@@ -54,7 +54,7 @@ export function SyncStatus({ pendingNotices }: SyncStatusProps) {
   const shape = syncShape({ paired: status.paired, peers });
   const text = SYNC_SHAPE_TEXT[shape];
   const Icon = SHAPE_ICON[shape];
-  const device = deviceStatus({ paired: status.paired, online, signalingProblem: status.signalingProblem, peers, otherTab: status.otherTab === true });
+  const device = deviceStatus({ paired: status.paired, online, signalingProblem: status.signalingProblem, peers, otherTab: status.otherTab === true, ...(status.relayPausedUntil !== undefined ? { relayPausedUntil: status.relayPausedUntil } : {}) });
   const linked = peers.filter((p) => p.state === 'connected').length;
   const title =
     shape === 'off'

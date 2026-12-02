@@ -145,6 +145,11 @@ export class RelayLink {
     return this.peerHere;
   }
 
+  /** A socket is open or still connecting; false while dropped and waiting to retry, or closed. */
+  get live(): boolean {
+    return !this.closed && this.socket !== undefined;
+  }
+
   start(): void {
     const { baseUrl, topic, selfId, peerId } = this.opts;
     pairTag(topic, selfId, peerId).then(

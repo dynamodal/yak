@@ -46,7 +46,7 @@ export function DeviceNotices() {
   const online = useOnline();
   useYVersion(devicesMap(account) as unknown as Y.AbstractType<unknown>);
   const required = trust.required();
-  const device = deviceStatus({ paired: status.paired, online, signalingProblem: status.signalingProblem, peers: status.peers, otherTab: status.otherTab === true });
+  const device = deviceStatus({ paired: status.paired, online, signalingProblem: status.signalingProblem, peers: status.peers, otherTab: status.otherTab === true, ...(status.relayPausedUntil !== undefined ? { relayPausedUntil: status.relayPausedUntil } : {}) });
   const thisRemoved = required ? trust.removedDevices.has(deviceId) && !trust.certs.has(deviceId) : readDevices(account).get(deviceId)?.removed === true;
   const relay = relayNotice({ relayLimit: status.relayLimit, refusal: status.relayRefusal, diagnosis: status.relayDiagnosis });
   return (
@@ -54,7 +54,9 @@ export function DeviceNotices() {
       <p class="status-line" role="status" data-device-status>
         <SyncDot shape={overallShape({ paired: status.paired, online, peers: status.peers })} />
         <span>
-          <strong>{device.label}.</strong> {device.hint}
+          {/* The relay notice below already says why and until when: the label alone, no repeat (S-186). */}
+          <strong>{device.label}.</strong>
+          {relay ? null : <> {device.hint}</>}
         </span>
       </p>
       {status.signalingPausedUntil !== undefined && status.signalingPausedUntil > Date.now() && !status.relayRefusal && (

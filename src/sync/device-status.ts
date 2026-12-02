@@ -24,14 +24,34 @@ export interface DeviceStatusInput {
   peers: readonly { state: LinkState; via?: 'direct' | 'relay' }[];
   /** Another tab of this browser runs sync; the states are that tab's. */
   otherTab?: boolean;
+  /** The relay refused this network for the day: no new connections until then (ms since epoch; S-186). */
+  relayPausedUntil?: number;
 }
 
 const OTHER_TAB = ' Another tab of this browser does the syncing; changes made here go through it.';
 
-export function deviceStatus(s: DeviceStatusInput): DeviceStatus {
-  const status = ownStatus(s);
+/** The time a pause ends, as the clock on this device shows it. */
+export const pauseTime = (ms: number, locale?: string): string => new Date(ms).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+
+export function deviceStatus(s: DeviceStatusInput, locale?: string): DeviceStatus {
+  const status = relayPaused(ownStatus(s), s, locale);
   if (!s.otherTab || !s.paired) return status;
   return { ...status, label: status.dot === 'connected' ? status.label.replace('Syncing', 'Syncing in another tab') : status.label, hint: status.hint + OTHER_TAB };
+}
+
+/**
+ * The relay refused this network for the day (S-186). Linked devices keep syncing, so only a device
+ * with none says it is paused; the time is when it tries again by itself.
+ */
+function relayPaused(status: DeviceStatus, s: DeviceStatusInput, locale?: string): DeviceStatus {
+  if (!s.paired || !s.online || s.relayPausedUntil === undefined || s.relayPausedUntil <= Date.now()) return status;
+  const at = pauseTime(s.relayPausedUntil, locale);
+  if (status.dot === 'connected') return { ...status, hint: `${status.hint} New relay connections resume at ${at}.` };
+  return {
+    label: `Sync paused by the relay until ${at}`,
+    dot: 'waiting-for-peer',
+    hint: `This network used its daily relay share; this device tries again at ${at}.`,
+  };
 }
 
 function ownStatus(s: DeviceStatusInput): DeviceStatus {

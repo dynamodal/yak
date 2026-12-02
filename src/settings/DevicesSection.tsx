@@ -60,7 +60,7 @@ export function useSyncDot(): 'ok' | 'warn' | 'off' {
   const { sync } = useApp();
   const status = useSyncStatus(sync);
   if (!status.paired) return 'off';
-  const d = deviceStatus({ paired: true, online: typeof navigator === 'undefined' || navigator.onLine !== false, signalingProblem: status.signalingProblem, peers: status.peers, otherTab: status.otherTab === true });
+  const d = deviceStatus({ paired: true, online: typeof navigator === 'undefined' || navigator.onLine !== false, signalingProblem: status.signalingProblem, peers: status.peers, otherTab: status.otherTab === true, ...(status.relayPausedUntil !== undefined ? { relayPausedUntil: status.relayPausedUntil } : {}) });
   return d.dot === 'connected' ? 'ok' : d.dot === 'reconnecting' || d.dot === 'stopped' ? 'warn' : 'off';
 }
 

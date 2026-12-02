@@ -24,6 +24,22 @@ import { defaultSignalingUrl, isRelayUrl, NTFY_SIGNALING_URL } from './transport
 const PROBE_INTERVAL_MS = 2 * 60_000;
 /** How long to open no sockets after the relay refused this network for its connection rate (the limit counts per minute). */
 const REFUSED_PAUSE_MS = 90_000;
+/**
+ * A network change (`navigator.connection`) reconnects at once, then waits at least this long before
+ * the next one; the wait doubles with every change that reconnects, up to NETWORK_MAX_GAP_MS, and
+ * starts over after NETWORK_QUIET_MS without one (S-186).
+ */
+const NETWORK_MIN_GAP_MS = 30_000;
+const NETWORK_MAX_GAP_MS = 5 * 60_000;
+const NETWORK_QUIET_MS = 10 * 60_000;
+/** A change that is ignored or held back is logged once per this window at most. */
+const NETWORK_LOG_WINDOW_MS = 10 * 60_000;
+
+/** What `navigator.connection` says about the path (Chromium-based browsers; `type` mostly on mobile). */
+interface ConnectionInfo extends EventTarget {
+  type?: string;
+  effectiveType?: string;
+}
 
 export interface StoredPairing {
   secret: string;
@@ -62,6 +78,8 @@ export interface SyncStatus {
   relayLimit?: 'day' | 'rate' | 'service';
   /** The relay named a limit when this network connected (a close code, relay-refusal.ts); set while the pause lasts. */
   relayRefusal?: RelayRefusal;
+  /** The relay refused this network for the day: no new connections until then (ms), when they are tried again (S-186). */
+  relayPausedUntil?: number;
   /** While the relay misbehaves: whose limit it is (ours, Cloudflare's, the network's). See relay-status.ts. */
   relayDiagnosis?: RelayDiagnosis;
   /** Another tab of this browser runs sync; this status is that tab's. */
@@ -95,6 +113,13 @@ export interface SyncServiceOptions {
   files?: FileHost;
   /** Overrides for the tab coordination (tests). */
   tabs?: Partial<Pick<TabsOptions, 'locks' | 'createChannel' | 'pingTimeoutMs'>>;
+}
+
+/** `type` and `effectiveType` of a connection, or undefined when the browser reports neither. */
+function connectionKey(c: ConnectionInfo): string | undefined {
+  const type = typeof c.type === 'string' ? c.type : undefined;
+  const effective = typeof c.effectiveType === 'string' ? c.effectiveType : undefined;
+  return type === undefined && effective === undefined ? undefined : `${type ?? ''}/${effective ?? ''}`;
 }
 
 /** A pairing stored on ntfy.sh before the relay became the default moves to the relay; any other choice is kept. */
@@ -214,6 +239,7 @@ export class SyncService {
         signalingProblem: l?.signalingProblem ?? false,
         ...(l?.relayLimit ? { relayLimit: l.relayLimit } : {}),
         ...(l?.relayRefusal ? { relayRefusal: l.relayRefusal } : {}),
+        ...(l?.relayPausedUntil !== undefined && l.relayPausedUntil > Date.now() ? { relayPausedUntil: l.relayPausedUntil } : {}),
         ...(l?.relayDiagnosis ? { relayDiagnosis: l.relayDiagnosis } : {}),
         otherTab: true,
       };
@@ -228,6 +254,7 @@ export class SyncService {
       signalingProblem: this.mesh?.signalingProblem ?? false,
       ...(this.mesh?.relayLimit ? { relayLimit: this.mesh.relayLimit } : {}),
       ...(this.mesh?.relayRefusal ? { relayRefusal: this.mesh.relayRefusal } : {}),
+      ...(this.mesh?.relayRefusal?.kind === 'day' && this.mesh.signalingPausedUntil !== undefined ? { relayPausedUntil: this.mesh.signalingPausedUntil } : {}),
       ...(this.diagnosis ? { relayDiagnosis: this.diagnosis } : {}),
     };
   }
@@ -638,11 +665,64 @@ export class SyncService {
     this.triggerTimer = setTimeout(() => this.mesh?.reconnect(reason, options), 500);
   }
 
+  private networkKey: string | undefined;
+  private networkGap = NETWORK_MIN_GAP_MS;
+  private networkActedAt = 0;
+  private networkTimer: ReturnType<typeof setTimeout> | undefined;
+  private networkLoggedAt = -Infinity;
+
+  /**
+   * `navigator.connection` fired `change`. Chromium fires it whenever its estimates (rtt, downlink)
+   * move, every few seconds on some networks, so only a change of `type` or `effectiveType` counts;
+   * a browser that has neither gets every event, backed off alike. Changes that keep coming back off:
+   * each forced reconnect replaces sockets, and a stream of them spends the relay's per-address
+   * allowance (S-186). A change during the wait is held back to its end, not dropped.
+   */
+  private networkChanged(connection: ConnectionInfo): void {
+    const key = connectionKey(connection);
+    if (key !== undefined && key === this.networkKey) {
+      this.logNetwork('network change ignored: same connection type (only estimates moved)');
+      return;
+    }
+    this.networkKey = key;
+    if (this.networkTimer !== undefined) return;
+    const now = Date.now();
+    if (now - this.networkActedAt > NETWORK_QUIET_MS) this.networkGap = NETWORK_MIN_GAP_MS;
+    const wait = this.networkActedAt === 0 ? 0 : this.networkActedAt + this.networkGap - now;
+    if (wait <= 0) {
+      this.actOnNetworkChange();
+      return;
+    }
+    this.logNetwork(`network change: reconnecting in ${Math.ceil(wait / 1000)} s (changes keep coming)`);
+    this.networkTimer = setTimeout(() => {
+      this.networkTimer = undefined;
+      this.actOnNetworkChange();
+    }, wait);
+  }
+
+  private actOnNetworkChange(): void {
+    const now = Date.now();
+    if (this.networkActedAt !== 0) this.networkGap = Math.min(this.networkGap * 2, NETWORK_MAX_GAP_MS);
+    this.networkActedAt = now;
+    this.trigger('network change', { force: true, streamLikelyDead: true });
+  }
+
+  /** One line per window at most: the shared debug log must not fill with a browser's estimate updates. */
+  private logNetwork(text: string): void {
+    const now = Date.now();
+    if (now - this.networkLoggedAt < NETWORK_LOG_WINDOW_MS) return;
+    this.networkLoggedAt = now;
+    this.log.log('link', text);
+  }
+
   private installTriggers(): void {
     window.addEventListener('online', () => this.trigger('online', { force: true, streamLikelyDead: true }));
     // Wi-Fi to mobile data, a VPN coming up: a direct path may exist now (#110). Chromium-based browsers only.
-    const connection = (navigator as Navigator & { connection?: EventTarget }).connection;
-    connection?.addEventListener?.('change', () => this.trigger('network change', { force: true, streamLikelyDead: true }));
+    const connection = typeof navigator === 'undefined' ? undefined : (navigator as Navigator & { connection?: ConnectionInfo }).connection;
+    if (connection && typeof connection.addEventListener === 'function') {
+      this.networkKey = connectionKey(connection);
+      connection.addEventListener('change', () => this.networkChanged(connection));
+    }
     window.addEventListener('pageshow', (e) => {
       if (e.persisted) this.trigger('restored', { force: true, streamLikelyDead: true });
     });

@@ -27,6 +27,8 @@ export interface RelayEndpoint {
   start(): void;
   send(data: Uint8Array): void;
   close(): void;
+  /** A socket is open or connecting (not dropped and waiting to retry). Absent: treated as dropped. */
+  readonly live?: boolean;
 }
 
 export interface PeerMeshOptions {
@@ -269,7 +271,7 @@ export class PeerMesh {
     this.pausedUntil = until;
     this.pauseLogged = false;
     this.pauseSkipLogged = false;
-    this.opts.log.log('signal', `the relay is refusing this network; no new connections for ${Math.round(ms / 1000)} s`);
+    this.opts.log.log('signal', `the relay is refusing this network; no new connections for ${Math.round(ms / 1000)} s (until ${new Date(until).toISOString().slice(11, 16)} UTC)`);
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     for (const s of this.sessions.values()) s.pauseRelay();
@@ -859,9 +861,14 @@ class Session {
     if (!this.relayOpen) this.stopRelay();
   }
 
-  /** A forced reconnect: replace a relay socket that may have died with the network. */
+  /**
+   * A forced reconnect: replace a relay socket that died with the network. One still open or
+   * connecting is kept (S-186): it waits for a device that is away, and replacing it on every
+   * trigger only spends the relay's per-address allowance. A socket that died silently is found by
+   * the link's own ping and connect timeouts, which reconnect it.
+   */
   refreshRelay(): void {
-    if (!this.relay || this.linkOpen) return;
+    if (!this.relay || this.linkOpen || this.relay.live === true) return;
     this.stopRelay();
     this.startRelay();
   }
